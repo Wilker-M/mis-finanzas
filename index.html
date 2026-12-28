@@ -399,7 +399,7 @@ function origenNombre(o){if(!o||o==='none')return 'Sin cuenta';const[t,id]=o.spl
 /* ---------- Render ---------- */
 function render(){
   const v=UI.sub||UI.tab;
-  const views={servs:vServs,inicio:vInicio,movs:vMovs,pres:vPres,mas:vMas,cuentas:vCuentas,tarjetas:vTarjetas,cobros:vCobros,metas:vMetas,proy:vProy,sim:vSim,ajustes:vAjustes,cats:vCats};
+  const views={servs:vServs,inicio:vInicio,movs:vMovs,pres:vPres,mas:vMas,cuentas:vCuentas,tarjetas:vTarjetas,cobros:vCobros,metas:vMetas,proy:vProy,sim:vSim,ajustes:vAjustes,cats:vCats,gxo:vGxo};
   $('#app').innerHTML=(views[v]||vInicio)();
   renderNav();
 }
@@ -527,6 +527,7 @@ function vMas(){
   return header('Más')+
   `<div class="card list" style="padding:4px 16px">
    ${it('cuentas','🏦','Cuentas y saldos',`${S.cuentas.length} cuentas · ${money(g.liquido,'PEN',{dec:0})}`)}
+   ${it('gxo','🥧','Gastos por tarjeta y cuenta','Pastel por tarjeta (cuotas) y por cuenta')}
    ${it('tarjetas','💳','Tarjetas de crédito',`Deuda ${money(g.deudaT,'PEN',{dec:0})} · uso ${P(g.uso)}`)}
    ${it('cobros','🧾','Por cobrar (recibos por honorarios)',`${S.cobros.filter(c=>c.estado!=='cobrado').length} pendientes · ${money(g.cobrar,'PEN',{dec:0})}`)}
    ${it('metas','🎯','Metas de ahorro',`${money(g.metas,'PEN',{dec:0})} disponibles`)}
@@ -542,6 +543,31 @@ function vMas(){
   </div>`;
 }
 
+function vGxo(){
+  const opts=[...S.tarjetas.map(t=>['t:'+t.id,'💳 '+t.nombre]),...S.cuentas.map(c=>['c:'+c.id,'🏦 '+c.nombre])];
+  if(!opts.length)return header('Gastos por tarjeta y cuenta',{back:1})+'<div class="empty"><span>💳</span>Agrega primero una tarjeta o cuenta.</div>';
+  if(!opts.some(o=>o[0]===UI.gx))UI.gx=opts[0][0];
+  const esT=UI.gx[0]==='t',id=UI.gx.slice(2),t=esT?tarjeta(id):null;
+  const chips=`<div class="filters">${opts.map(o=>`<button class="${o[0]===UI.gx?'on':''}" onclick="UI.gx='${o[0]}';render()">${esc(o[1])}</button>`).join('')}</div>`;
+  const movs=S.movs.filter(m=>m.tipo==='gasto'&&m.origen===UI.gx&&ymOf(m.fecha)===UI.mes).sort((a,b)=>b.fecha.localeCompare(a.fecha));
+  const porCat={};let tot=0;
+  movs.forEach(m=>{const v=aPEN(m.monto,m.moneda,'gasto');porCat[m.cat]=(porCat[m.cat]||0)+v;tot+=v});
+  const items=Object.keys(porCat).map(k=>({n:catG(k)?.nombre||'Otros',v:porCat[k]})).sort((a,b)=>b.v-a.v);
+  let body='';
+  if(esT){
+    const act=(t.cuotas||[]).filter(c=>{const e=estCuota(c,UI.mes);return e.venc>0&&UI.mes<=addMes(c.primerMes,c.n-1)});
+    const cuo=act.map(c=>({n:'🗓️ '+c.desc+' (cuota '+Math.min(c.n,estCuota(c,UI.mes).venc)+'/'+c.n+')',v:aPEN(c.cuota,c.moneda,'gasto')}));
+    const totC=cuo.reduce((a,b)=>a+b.v,0);
+    const mix=[...(tot>0?[{n:'Compras al contado',v:tot}]:[]),...cuo];
+    body+=`<div class="card"><h3>Contado vs. cuotas</h3>${mix.length?donut(mix):'<p class="small muted" style="margin:0">Sin gastos ni cuotas este mes.</p>'}
+      <hr class="s"><div class="flexb small"><span class="muted">Al contado</span><b class="num">${money(tot)}</b></div>
+      <div class="flexb small" style="margin-top:4px"><span class="muted">En cuotas (este mes)</span><b class="num">${money(totC)}</b></div></div>`;
+    if(act.length)body+=`<div class="card"><h3>🗓️ Compras en cuotas</h3>${act.map(c=>{const e=estCuota(c,UI.mes);return `<div class="flexb small" style="padding:6px 0"><span>${esc(c.desc)}<br><span class="muted">cuota ${Math.min(c.n,e.venc)} de ${c.n}</span></span><b class="num">${money(c.cuota,c.moneda)}</b></div>`}).join('')}</div>`;
+  }
+  body+=`<div class="card"><h3>${esT?'Gastos al contado por categoría':'Gastos cargados a esta cuenta'}</h3>${items.length?donut(items):'<p class="small muted" style="margin:0">Sin gastos este mes.</p>'}</div>`;
+  body+=`<div class="card list" style="padding:4px 16px">${movs.map(movRow).join('')||'<div class="empty">Sin movimientos.</div>'}</div>`;
+  return header('Por tarjeta y cuenta',{back:1,right:mesSel()})+chips+body;
+}
 function vCuentas(){
   const g=global();
   return header('Cuentas',{back:1,right:`<button class="iconbtn" onclick="A.formCuenta()">${I.plus.replace('stroke-width="2.6"','stroke-width="2.4" width="20" height="20"')}</button>`})+
@@ -675,7 +701,7 @@ function vAjustes(){
    ${saveOk?'':'<p class="small c-bad">⚠️ Este navegador no está guardando los datos. Instala la app en tu pantalla de inicio.</p>'}</div>
   <div class="card"><h3>Instalar en el iPhone</h3><ol class="small" style="margin:0;padding-left:18px;line-height:1.7"><li>Abre esta página en <b>Safari</b>.</li><li>Toca el botón <b>Compartir</b> (cuadro con flecha).</li><li>Elige <b>Agregar a pantalla de inicio</b> y luego <b>Agregar</b>.</li><li>Abre <b>Mis Finanzas</b> desde su ícono: se verá a pantalla completa y funciona sin internet.</li></ol></div>
   <div class="card"><h3>Datos</h3><div class="btns" style="margin-top:0;flex-direction:column"><button class="btn danger" onclick="A.confirm('¿Borrar todo y empezar de cero? Esta acción no se puede deshacer.',()=>{S=vacio();save();toast('Listo, empezamos de cero');UI.sub=null;UI.tab='inicio';render()})">Borrar todo y empezar de cero</button></div></div>
-  <p class="small muted" style="text-align:center">Mis Finanzas · v1.2</p>`;
+  <p class="small muted" style="text-align:center">Mis Finanzas · v1.3</p>`;
 }
 
 /* ---------- Sheets (formularios) ---------- */
