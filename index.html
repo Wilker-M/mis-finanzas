@@ -399,7 +399,7 @@ function origenNombre(o){if(!o||o==='none')return 'Sin cuenta';const[t,id]=o.spl
 /* ---------- Render ---------- */
 function render(){
   const v=UI.sub||UI.tab;
-  const views={servs:vServs,inicio:vInicio,movs:vMovs,pres:vPres,mas:vMas,cuentas:vCuentas,tarjetas:vTarjetas,cobros:vCobros,metas:vMetas,proy:vProy,sim:vSim,ajustes:vAjustes,cats:vCats,gxo:vGxo};
+  const views={servs:vServs,inicio:vInicio,movs:vMovs,pres:vPres,mas:vMas,cuentas:vCuentas,tarjetas:vTarjetas,cobros:vCobros,metas:vMetas,proy:vProy,sim:vSim,ajustes:vAjustes,cats:vCats,gxo:vGxo,usd:vUsd};
   $('#app').innerHTML=(views[v]||vInicio)();
   renderNav();
 }
@@ -478,6 +478,7 @@ function movRow(m){
   if(m.tipo==='gasto'){const c=catG(m.cat);const sv_=m.serv&&c?.servicios?.find(x=>x.id===m.serv);ic=c?.icono||'❔';tit=m.nota&&!/^Importado/.test(m.nota)?m.nota:(sv_?.nombre||c?.nombre||'Gasto');sub=(c?.nombre||'')+(sv_?' · '+sv_.nombre:'')+' · '+origenNombre(m.origen);amt='−'+money(m.monto,m.moneda).replace('−','')}
   else if(m.tipo==='ingreso'){const c=catI(m.cat);ic=c?.icono||'💰';tit=m.nota||c?.nombre||'Ingreso';sub=(c?.nombre||'Ingreso')+' · '+origenNombre(m.origen);amt='+'+money(m.monto,m.moneda);cls='c-ok'}
   else if(m.tipo==='pago'){ic='💳';tit='Pago '+(tarjeta(m.destino?.slice(2))?.nombre||'tarjeta');sub='Desde '+origenNombre(m.origen)+(m.nota?' · '+m.nota:'');amt=money(m.montoDest??m.monto,m.monedaDest??m.moneda);cls='c-blue'}
+  else if(m.cambio){ic='💵';tit=m.nota||'Compra de dólares';sub=origenNombre(m.origen)+' → '+(m.destino==='efectivo'?'Efectivo en dólares':origenNombre(m.destino))+' · TC '+(m.tc||r2(m.monto/m.montoDest)).toFixed(3);amt='+'+money(m.montoDest,'USD');cls='c-ok'}
   else {ic='🔁';tit='Transferencia';sub=origenNombre(m.origen)+' → '+origenNombre(m.destino);amt=money(m.monto,m.moneda);cls='c-mut'}
   return `<div class="mv" onclick="A.editMov('${m.id}')"><div class="emo">${ic}</div><div class="mid"><b>${esc(tit)}</b><small>${esc(sub)}</small></div><div class="amt num ${cls}">${amt}<small>${fmtFechaC(m.fecha).replace(/ de \d{4}|, \d{4}| \d{4}/,'')}</small></div></div>`;
 }
@@ -527,7 +528,8 @@ function vMas(){
   return header('Más')+
   `<div class="card list" style="padding:4px 16px">
    ${it('cuentas','🏦','Cuentas y saldos',`${S.cuentas.length} cuentas · ${money(g.liquido,'PEN',{dec:0})}`)}
-   ${it('gxo','🥧','Gastos por tarjeta y cuenta','Pastel por tarjeta (cuotas) y por cuenta')}
+   ${it('gxo','🥧','Gastos por tarjeta y cuenta','Pastel, cuotas y pago del próximo mes')}
+   ${it('usd','💵','Compra de dólares','Cambiar soles a dólares entre tus cuentas')}
    ${it('tarjetas','💳','Tarjetas de crédito',`Deuda ${money(g.deudaT,'PEN',{dec:0})} · uso ${P(g.uso)}`)}
    ${it('cobros','🧾','Por cobrar (recibos por honorarios)',`${S.cobros.filter(c=>c.estado!=='cobrado').length} pendientes · ${money(g.cobrar,'PEN',{dec:0})}`)}
    ${it('metas','🎯','Metas de ahorro',`${money(g.metas,'PEN',{dec:0})} disponibles`)}
@@ -543,30 +545,65 @@ function vMas(){
   </div>`;
 }
 
+// Estimado de lo que se pagará el próximo mes en una tarjeta:
+// cuotas que vencen el mes siguiente + compras al contado hechas este mes (se facturan en el siguiente estado de cuenta)
+function proxMes(t){
+  const hoyYm=ymOf(hoy()),ym=addMes(hoyYm,1);let pen=0,usd=0;const cuotas=[];
+  (t.cuotas||[]).forEach(c=>{
+    const [y0,m0]=String(c.primerMes).split('-').map(Number),[y1,m1]=ym.split('-').map(Number);
+    const k=(y1-y0)*12+(m1-m0)+1;
+    if(k>=1&&k<=c.n&&k>(c.pagadas||0)){cuotas.push({desc:c.desc,k,n:c.n,monto:c.cuota,mon:c.moneda});c.moneda==='USD'?usd+=c.cuota:pen+=c.cuota}
+  });
+  let cp=0,cu=0;
+  const dc=parseInt(t.diaCierre),hd=new Date();let desde=hoyYm+'-01';
+  if(dc>=1&&dc<=31){const f=(y,m)=>y+'-'+pad(m+1)+'-'+pad(Math.min(dc,new Date(y,m+1,0).getDate()));let y=hd.getFullYear(),mo=hd.getMonth();let c=f(y,mo);if(c>hoy()){mo--;if(mo<0){mo=11;y--}c=f(y,mo)}desde=c}
+  S.movs.forEach(m=>{if(m.tipo==='gasto'&&m.origen==='t:'+t.id&&(dc>=1?m.fecha>desde:ymOf(m.fecha)===hoyYm)){m.moneda==='USD'?cu+=m.monto:cp+=m.monto}});
+  pen+=cp;usd+=cu;
+  return {ym,desde:dc>=1?desde:null,cuotas,contadoPEN:r2(cp),contadoUSD:r2(cu),pen:r2(pen),usd:r2(usd),totalPEN:r2(pen+usd*tc().tcVenta)};
+}
+function montoMix(pen,usd){return (pen||!usd?money(pen):'')+(pen&&usd?' + ':'')+(usd?money(usd,'USD'):'')}
 function vGxo(){
-  const opts=[...S.tarjetas.map(t=>['t:'+t.id,'💳 '+t.nombre]),...S.cuentas.map(c=>['c:'+c.id,'🏦 '+c.nombre])];
-  if(!opts.length)return header('Gastos por tarjeta y cuenta',{back:1})+'<div class="empty"><span>💳</span>Agrega primero una tarjeta o cuenta.</div>';
-  if(!opts.some(o=>o[0]===UI.gx))UI.gx=opts[0][0];
-  const esT=UI.gx[0]==='t',id=UI.gx.slice(2),t=esT?tarjeta(id):null;
-  const chips=`<div class="filters">${opts.map(o=>`<button class="${o[0]===UI.gx?'on':''}" onclick="UI.gx='${o[0]}';render()">${esc(o[1])}</button>`).join('')}</div>`;
+  const tab=UI.gxT==='c'?'c':'t';
+  const lista=tab==='t'?S.tarjetas.map(t=>['t:'+t.id,t.nombre]):S.cuentas.map(c=>['c:'+c.id,c.nombre]);
+  const tabs=`<div class="filters" style="margin-bottom:10px"><button class="${tab==='t'?'on':''}" onclick="UI.gxT='t';render()">💳 Tarjetas</button><button class="${tab==='c'?'on':''}" onclick="UI.gxT='c';render()">🏦 Cuentas</button></div>`;
+  const hd=header(tab==='t'?'Gastos por tarjeta':'Gastos por cuenta',{back:1,right:mesSel()})+tabs;
+  if(!lista.length)return hd+`<div class="empty"><span>${tab==='t'?'💳':'🏦'}</span>${tab==='t'?'Aún no tienes tarjetas.':'Aún no tienes cuentas.'}</div>`;
+  if(!lista.some(o=>o[0]===UI.gx))UI.gx=lista[0][0];
+  const id=UI.gx.slice(2),t=tab==='t'?tarjeta(id):null;
+  const chips=`<div class="filters">${lista.map(o=>`<button class="${o[0]===UI.gx?'on':''}" onclick="UI.gx='${o[0]}';render()">${esc(o[1])}</button>`).join('')}</div>`;
   const movs=S.movs.filter(m=>m.tipo==='gasto'&&m.origen===UI.gx&&ymOf(m.fecha)===UI.mes).sort((a,b)=>b.fecha.localeCompare(a.fecha));
   const porCat={};let tot=0;
   movs.forEach(m=>{const v=aPEN(m.monto,m.moneda,'gasto');porCat[m.cat]=(porCat[m.cat]||0)+v;tot+=v});
   const items=Object.keys(porCat).map(k=>({n:catG(k)?.nombre||'Otros',v:porCat[k]})).sort((a,b)=>b.v-a.v);
   let body='';
-  if(esT){
+  if(t){
+    const px=proxMes(t);
+    body+=`<div class="card hero"><div class="lbl">Pago estimado de ${mesNom(px.ym)} · ${esc(t.nombre)}</div><div class="big num">${money(px.totalPEN)}</div>
+      <div class="small" style="opacity:.85">${px.cuotas.length?`Cuotas: ${montoMix(px.cuotas.filter(c=>c.mon!=='USD').reduce((a,c)=>a+c.monto,0),px.cuotas.filter(c=>c.mon==='USD').reduce((a,c)=>a+c.monto,0))}`:'Sin cuotas ese mes'} · Compras de este mes: ${montoMix(px.contadoPEN,px.contadoUSD)}</div></div>`;
+    if(px.cuotas.length)body+=`<div class="card"><h3>🗓️ Cuotas de ${mesNom(px.ym)}</h3>${px.cuotas.map(c=>`<div class="flexb small" style="padding:6px 0"><span>${esc(c.desc)}<br><span class="muted">cuota ${c.k} de ${c.n}</span></span><b class="num">${money(c.monto,c.mon)}</b></div>`).join('')}</div>`;
+    body+=`<button class="btn sec" style="margin-bottom:10px" onclick="A.formCal('${t.id}')">📅 Alerta en el calendario para pagar ${esc(t.nombre)}</button>`;
+    body+=`<p class="small muted" style="margin:0 4px 12px">Estimado: cuotas que vencen el mes siguiente + lo que compraste ${px.desde?'desde el último cierre ('+fmtFechaC(px.desde)+')':'este mes'} con la tarjeta. No incluye intereses ni lo que ya está en tu estado de cuenta actual.${t.diaPago?` Vence el día ${esc(t.diaPago)}.`:' Agrega el día de vencimiento en la tarjeta.'}</p>`;
     const act=(t.cuotas||[]).filter(c=>{const e=estCuota(c,UI.mes);return e.venc>0&&UI.mes<=addMes(c.primerMes,c.n-1)});
     const cuo=act.map(c=>({n:'🗓️ '+c.desc+' (cuota '+Math.min(c.n,estCuota(c,UI.mes).venc)+'/'+c.n+')',v:aPEN(c.cuota,c.moneda,'gasto')}));
     const totC=cuo.reduce((a,b)=>a+b.v,0);
     const mix=[...(tot>0?[{n:'Compras al contado',v:tot}]:[]),...cuo];
-    body+=`<div class="card"><h3>Contado vs. cuotas</h3>${mix.length?donut(mix):'<p class="small muted" style="margin:0">Sin gastos ni cuotas este mes.</p>'}
+    body+=`<div class="card"><h3>Contado vs. cuotas · ${mesCorto(UI.mes)}</h3>${mix.length?donut(mix):'<p class="small muted" style="margin:0">Sin gastos ni cuotas este mes.</p>'}
       <hr class="s"><div class="flexb small"><span class="muted">Al contado</span><b class="num">${money(tot)}</b></div>
       <div class="flexb small" style="margin-top:4px"><span class="muted">En cuotas (este mes)</span><b class="num">${money(totC)}</b></div></div>`;
-    if(act.length)body+=`<div class="card"><h3>🗓️ Compras en cuotas</h3>${act.map(c=>{const e=estCuota(c,UI.mes);return `<div class="flexb small" style="padding:6px 0"><span>${esc(c.desc)}<br><span class="muted">cuota ${Math.min(c.n,e.venc)} de ${c.n}</span></span><b class="num">${money(c.cuota,c.moneda)}</b></div>`}).join('')}</div>`;
   }
-  body+=`<div class="card"><h3>${esT?'Gastos al contado por categoría':'Gastos cargados a esta cuenta'}</h3>${items.length?donut(items):'<p class="small muted" style="margin:0">Sin gastos este mes.</p>'}</div>`;
+  body+=`<div class="card"><h3>${t?'Gastos al contado por categoría':'Gastos cargados a esta cuenta'}</h3>${items.length?donut(items):'<p class="small muted" style="margin:0">Sin gastos este mes.</p>'}</div>`;
   body+=`<div class="card list" style="padding:4px 16px">${movs.map(movRow).join('')||'<div class="empty">Sin movimientos.</div>'}</div>`;
-  return header('Por tarjeta y cuenta',{back:1,right:mesSel()})+chips+body;
+  return hd+chips+body;
+}
+function vUsd(){
+  const cs=S.movs.filter(m=>m.tipo==='transfer'&&m.cambio).sort((a,b)=>b.fecha.localeCompare(a.fecha)||b.ts-a.ts);
+  const usd=cs.reduce((a,m)=>a+m.montoDest,0),pen=cs.reduce((a,m)=>a+m.monto,0);
+  return header('Compra de dólares',{back:1,right:`<button class="iconbtn" onclick="A.formUsd()">${I.plus.replace('stroke-width="2.6"','stroke-width="2.4" width="20" height="20"')}</button>`})+
+  `<div class="card hero"><div class="lbl">Dólares comprados</div><div class="big num">${money(usd,'USD')}</div>
+   <div class="small" style="opacity:.85">${cs.some(m=>m.destino==='efectivo')?`En efectivo: ${money(cs.filter(m=>m.destino==='efectivo').reduce((a,m)=>a+m.montoDest,0),'USD')} · `:''}${cs.length?`Pagaste ${money(pen)} · tipo de cambio promedio ${usd?r2(pen/usd).toFixed(3):'—'}`:'Aún no registras compras'}</div></div>
+  <button class="btn" style="margin-bottom:12px" onclick="A.formUsd()">+ Registrar compra de dólares</button>
+  <div class="card list" style="padding:4px 16px">${cs.map(movRow).join('')||'<div class="empty"><span>💵</span>Aquí aparecerán tus compras de dólares.</div>'}</div>
+  <div class="card tip"><p>Sale el monto en soles de una cuenta en soles. Los dólares pueden quedar en efectivo (solo se descuentan los soles) o entrar a una cuenta en dólares. No cuenta como gasto.</p></div>`;
 }
 function vCuentas(){
   const g=global();
@@ -587,7 +624,7 @@ function vTarjetas(){
    ${barHTML(d.uso,'',.3)}
    <div class="flexb"><small>Uso de línea ${P(d.uso)} ${infoBtn('uso')}</small><small>Línea ${money(t.linea,t.monedaLinea,{dec:0})}</small></div>
    <div class="grid"><div><small>Pago del mes</small><b class="num">${money(t.pagoMesPEN+d.cuotasMes)}${t.pagoMesUSD?`<br>+ ${money(t.pagoMesUSD,'USD')}`:''}</b>${d.cuotasMes?`<small style="font-size:10.5px">incluye cuotas ${money(d.cuotasMes)}</small>`:''}</div><div><small>Disponible</small><b class="num">${money(d.disponible,'PEN',{dec:0})}</b></div></div>
-   <div class="btns"><button class="btn sm" style="flex:1;background:rgba(255,255,255,.18)" onclick="A.formPago('${t.id}')">Registrar pago</button><button class="btn sm" style="flex:1;background:rgba(255,255,255,.1)" onclick="A.nuevo({tipo:'gasto',origen:'t:${t.id}'})">Gasto con tarjeta</button></div>
+   <div class="btns"><button class="btn sm" style="flex:1;background:rgba(255,255,255,.18)" onclick="A.formPago('${t.id}')">Registrar pago</button><button class="btn sm" style="flex:none;background:rgba(255,255,255,.1)" onclick="A.formCal('${t.id}')">📅</button><button class="btn sm" style="flex:1;background:rgba(255,255,255,.1)" onclick="A.nuevo({tipo:'gasto',origen:'t:${t.id}'})">Gasto con tarjeta</button></div>
   </div>${cuotasHTML(t,d)}`}).join('')||`<div class="empty"><span>💳</span>No tienes tarjetas registradas.</div>`);
 }
 
@@ -701,7 +738,7 @@ function vAjustes(){
    ${saveOk?'':'<p class="small c-bad">⚠️ Este navegador no está guardando los datos. Instala la app en tu pantalla de inicio.</p>'}</div>
   <div class="card"><h3>Instalar en el iPhone</h3><ol class="small" style="margin:0;padding-left:18px;line-height:1.7"><li>Abre esta página en <b>Safari</b>.</li><li>Toca el botón <b>Compartir</b> (cuadro con flecha).</li><li>Elige <b>Agregar a pantalla de inicio</b> y luego <b>Agregar</b>.</li><li>Abre <b>Mis Finanzas</b> desde su ícono: se verá a pantalla completa y funciona sin internet.</li></ol></div>
   <div class="card"><h3>Datos</h3><div class="btns" style="margin-top:0;flex-direction:column"><button class="btn danger" onclick="A.confirm('¿Borrar todo y empezar de cero? Esta acción no se puede deshacer.',()=>{S=vacio();save();toast('Listo, empezamos de cero');UI.sub=null;UI.tab='inicio';render()})">Borrar todo y empezar de cero</button></div></div>
-  <p class="small muted" style="text-align:center">Mis Finanzas · v1.3</p>`;
+  <p class="small muted" style="text-align:center">Mis Finanzas · v1.4</p>`;
 }
 
 /* ---------- Sheets (formularios) ---------- */
@@ -777,7 +814,62 @@ const A={
   info(k){const[t,d]=INFO[k];openSheet(`<h2>${t}<button class="link" onclick="A.close()">Cerrar</button></h2><p style="margin:0 0 16px;font-size:15.5px;line-height:1.5">${d}</p><button class="btn sec" onclick="A.close()">Entendido</button>`)},
   confirm(msg,fn){openSheet(`<h2>¿Seguro?</h2><p style="margin:0 0 16px">${msg}</p><div class="btns"><button class="btn sec" onclick="A.close()">Cancelar</button><button class="btn gar" id="okc">Sí, continuar</button></div>`);sheetEl.querySelector('#okc').onclick=()=>{closeSheet();fn()}},
   nuevo(preset){if(!S.cuentas.length&&!S.tarjetas.length){toast('Primero agrega una cuenta');A.go('cuentas');return}formMov(null,preset||{})},
-  editMov(id){const m=S.movs.find(x=>x.id===id);if(m)formMov(m)},
+  // ---- Alerta de calendario (.ics) ----
+  formCal(id){const t=tarjeta(id);const dia=parseInt(t.diaPago);
+    if(!(dia>=1&&dia<=31)){openSheet(`<h2>Alerta de pago<button class="link" onclick="A.close()">Cerrar</button></h2><p class="help">Primero escribe el <b>día de vencimiento</b> de ${esc(t.nombre)} en la tarjeta (botón de lápiz).</p><button class="btn" onclick="A.close();A.formTarjeta('${id}')">Editar tarjeta</button>`);return}
+    const px=proxMes(t);
+    openSheet(`<h2>📅 Alerta de pago<button class="link" onclick="A.close()">Cerrar</button></h2>
+    <p class="help" style="margin-top:0">Se crea un archivo de calendario con un aviso para pagar <b>${esc(t.nombre)}</b> el día <b>${dia}</b> de cada mes. Al abrirlo, se agrega a tu calendario del teléfono o de la laptop.</p>
+    <label class="f"><span>Avisarme</span><select id="k_a"><option value="0">El mismo día</option><option value="1">1 día antes</option><option value="2" selected>2 días antes</option><option value="3">3 días antes</option><option value="5">5 días antes</option><option value="7">7 días antes</option></select></label>
+    <label class="f"><span>Hora del aviso</span><input id="k_h" type="time" value="09:00"></label>
+    <label class="f"><span>Repetir</span><select id="k_r"><option value="m">Todos los meses</option><option value="1">Solo el próximo pago (con el monto estimado)</option></select></label>
+    <button class="btn" onclick="A.saveCal('${id}')">Crear alerta</button>`)},
+  saveCal(id){const t=tarjeta(id),dia=parseInt(t.diaPago),n=parseInt(sv('k_a')),hh=sv('k_h')||'09:00',rep=sv('k_r')==='m';
+    const now=new Date();let y=now.getFullYear(),mo=now.getMonth();const dm=(y,m)=>Math.min(dia,new Date(y,m+1,0).getDate());
+    let d=new Date(y,mo,dm(y,mo),+hh.slice(0,2),+hh.slice(3,5));
+    // el aviso ya pasó si faltan menos días que el adelanto: salta al mes siguiente
+    if(d.getTime()-n*864e5<=now.getTime()){mo++;d=new Date(y,mo,dm(y+Math.floor(mo/12),mo%12),+hh.slice(0,2),+hh.slice(3,5))}
+    const f=x=>x.getFullYear()+pad(x.getMonth()+1)+pad(x.getDate())+'T'+pad(x.getHours())+pad(x.getMinutes())+'00';
+    const e=new Date(d.getTime()+30*60000);const px=proxMes(t);
+    const desc=rep?`Pagar la tarjeta ${t.nombre} (vence el día ${dia}).`:`Pagar la tarjeta ${t.nombre}. Monto estimado de este pago: ${montoMix(t.pagoMesPEN+deuda(t).cuotasMes,t.pagoMesUSD)}.`;
+    const esc_=v=>String(v).replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\n/g,'\\n');
+    const L=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Mis Finanzas//ES','CALSCALE:GREGORIAN','BEGIN:VEVENT','UID:mf-'+t.id+'-'+Date.now()+'@misfinanzas','DTSTAMP:'+f(new Date()).replace('T','T'),'DTSTART:'+f(d),'DTEND:'+f(e),'SUMMARY:'+esc_('💳 Pagar '+t.nombre),'DESCRIPTION:'+esc_(desc)];
+    if(rep)L.push('RRULE:FREQ=MONTHLY;BYMONTHDAY='+(dia>28?-1:dia));
+    L.push('BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+esc_('Pagar '+t.nombre),'TRIGGER:'+(n?'-P'+n+'D':'-PT0S'),'END:VALARM');
+    L.push('END:VEVENT','END:VCALENDAR');
+    const txt=L.join('\r\n')+'\r\n';
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:'text/calendar'}));a.download='pago-'+t.nombre.replace(/[^\w]+/g,'-')+'.ics';document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000);
+    closeSheet();toast('✓ Abre el archivo para agregarlo al calendario')},
+  // ---- Compra de dólares ----
+  formUsd(id){
+    const pens=S.cuentas.filter(c=>c.moneda==='PEN'),usds=S.cuentas.filter(c=>c.moneda==='USD');
+    if(!pens.length){openSheet(`<h2>Compra de dólares<button class="link" onclick="A.close()">Cerrar</button></h2><p class="help">Necesitas una cuenta en soles de donde salga el dinero. Créala en Más → Cuentas.</p><button class="btn" onclick="A.close();A.go('cuentas')">Ir a Cuentas</button>`);return}
+    const m=id?S.movs.find(x=>x.id===id):null;
+    const o=m?.origen||('c:'+pens[0].id);
+    const efe=m?m.destino==='efectivo':!usds.length;
+    const d=(!efe&&m?.destino)||(usds[0]?'c:'+usds[0].id:'');
+    const usd=m?m.montoDest:'',tcv=m?(m.tc||r2(m.monto/m.montoDest)):tc().tcVenta,pen=m?m.monto:'';
+    openSheet(`<h2>${m?'Editar':'Comprar'} dólares<button class="link" onclick="A.close()">Cerrar</button></h2>
+    <label class="f"><span>Pagas desde (cuenta en soles)</span><select id="u_o">${pens.map(c=>`<option value="c:${c.id}" ${o==='c:'+c.id?'selected':''}>🏦 ${esc(c.nombre)}</option>`).join('')}</select></label>
+    <label class="f"><span>¿Dónde quedan los dólares?</span><select id="u_m" onchange="A.usdModo()"><option value="efectivo" ${efe?'selected':''}>💵 En efectivo (solo se descuentan los soles)</option><option value="cuenta" ${efe?'':'selected'} ${usds.length?'':'disabled'}>🏦 En una cuenta en dólares${usds.length?'':' (no tienes ninguna)'}</option></select></label>
+    <label class="f" id="u_dw" style="${efe?'display:none':''}"><span>Entran a (cuenta en dólares)</span><select id="u_d">${usds.map(c=>`<option value="c:${c.id}" ${d==='c:'+c.id?'selected':''}>💵 ${esc(c.nombre)}</option>`).join('')}</select></label>
+    <div class="row2"><label class="f"><span>Dólares comprados (US$)</span><input id="u_u" inputmode="decimal" value="${usd}" oninput="A.calcUsd('u')"></label><label class="f"><span>Tipo de cambio</span><input id="u_t" inputmode="decimal" value="${tcv}" oninput="A.calcUsd('t')"></label></div>
+    <label class="f"><span>Soles que pagas (S/)</span><input id="u_p" inputmode="decimal" value="${pen}" oninput="A.calcUsd('p')"></label>
+    <p class="help">Escribe dos de los tres datos y el tercero se calcula solo. Por defecto usa el tipo de cambio venta de Ajustes.</p>
+    <div class="row2"><label class="f"><span>Fecha</span><input id="u_f" type="date" value="${m?.fecha||hoy()}"></label><label class="f"><span>Nota (opcional)</span><input id="u_n" value="${esc(m?.nota||'')}"></label></div>
+    <button class="btn" onclick="A.saveUsd('${id||''}')">${m?'Guardar cambios':'Registrar compra'}</button>
+    ${m?`<div class="btns"><button class="btn danger" onclick="A.delMov('${id}')">Eliminar compra</button></div>`:''}`)},
+  usdModo(){const w=sheetEl?.querySelector('#u_dw');if(w)w.style.display=sv('u_m')==='efectivo'?'none':''},
+  calcUsd(k){const g=i=>sheetEl?.querySelector('#'+i),u=num(sv('u_u')),t=num(sv('u_t')),p=num(sv('u_p'));
+    if(k==='p'){if(u>0&&p>0)g('u_t').value=Math.round(p/u*1000)/1000;else if(t>0&&p>0)g('u_u').value=r2(p/t)}
+    else if(u>0&&t>0)g('u_p').value=r2(u*t)},
+  saveUsd(id){const u=r2(num(sv('u_u'))),p=r2(num(sv('u_p')));
+    if(!(u>0)||!(p>0)){toast('Escribe los dólares y los soles');return}
+    const m={id:id||uid(),ts:id?S.movs.find(x=>x.id===id)?.ts||Date.now():Date.now(),tipo:'transfer',cambio:true,fecha:sv('u_f')||hoy(),monto:p,moneda:'PEN',montoDest:u,monedaDest:'USD',tc:Math.round(p/u*1000)/1000,nota:(sv('u_n')||'').trim(),origen:sv('u_o'),destino:sv('u_m')==='efectivo'?'efectivo':sv('u_d')};
+    if(m.destino!=='efectivo'&&!m.destino){toast('Elige la cuenta en dólares');return}
+    const i=S.movs.findIndex(x=>x.id===m.id);if(i>=0)S.movs[i]=m;else S.movs.push(m);
+    save();closeSheet();toast('✓ Compra de dólares registrada');render()},
+  editMov(id){const m=S.movs.find(x=>x.id===id);if(m&&m.cambio)A.formUsd(id);else if(m)formMov(m)},
   verCat(id){UI.tab='movs';UI.sub=null;UI.filtro='cat:'+id;render();scrollTo(0,0)},
   fTipo(k){keepMovInputs();F.tipo=k;if(k==='gasto'&&!catG(F.cat))F.cat=S.categorias[0]?.id;if(k==='ingreso'&&!catI(F.cat))F.cat='i_fijo';if((k==='pago'||k==='transfer')&&F.origen?.startsWith('t:'))F.origen=S.cuentas[0]?'c:'+S.cuentas[0].id:'none';if(k==='ingreso'&&F.origen?.startsWith('t:'))F.origen=S.cuentas[0]?'c:'+S.cuentas[0].id:'none';redrawMov()},
   fServ(id){F.serv=id;const c=catG(F.cat),x=c?.servicios?.find(z=>z.id===id);const i=sheetEl?.querySelector('#m_monto');if(x&&i&&!num(i.value)&&x.monto>0)i.value=x.monto},
@@ -848,12 +940,14 @@ const A={
     <div class="row2"><label class="f"><span>Deuda total en S/</span><input id="t_dp" inputmode="decimal" value="${d.pen}"></label><label class="f"><span>Deuda total en US$</span><input id="t_du" inputmode="decimal" value="${d.usd}"></label></div>
     <div class="row2"><label class="f"><span>Pago del mes S/</span><input id="t_pp" inputmode="decimal" value="${t.pagoMesPEN}"></label><label class="f"><span>Pago del mes US$</span><input id="t_pu" inputmode="decimal" value="${t.pagoMesUSD}"></label></div>
     <p class="help">La deuda total incluye cuotas futuras. El pago del mes es lo que te pide el estado de cuenta (sin las compras en cuotas que registres como nuevas en la app: esas se suman solas).</p>
-    <div class="row2"><label class="f"><span>Día de pago</span><input id="t_dia" inputmode="numeric" value="${esc(t.diaPago)}" placeholder="Ej. 15"></label><label class="f"><span>Color</span><select id="t_c"><option value="b" ${t.color==='b'?'selected':''}>Azul</option><option value="g" ${t.color==='g'?'selected':''}>Granate</option></select></label></div>
+    <div class="row2"><label class="f"><span>Día de vencimiento (pago)</span><input id="t_dia" inputmode="numeric" value="${esc(t.diaPago)}" placeholder="Ej. 15"></label><label class="f"><span>Día de cierre (opcional)</span><input id="t_cie" inputmode="numeric" value="${esc(t.diaCierre||'')}" placeholder="Ej. 28"></label></div>
+    <p class="help">El día de cierre hace más exacto el pago estimado del próximo mes: solo cuenta lo comprado después del último cierre.</p>
+    <div class="row2"><label class="f"><span>Color</span><select id="t_c"><option value="b" ${t.color==='b'?'selected':''}>Azul</option><option value="g" ${t.color==='g'?'selected':''}>Granate</option></select></label></div>
     <button class="btn" onclick="A.saveTarjeta('${id||''}')">Guardar</button>
     ${id?`<div class="btns"><button class="btn danger" onclick="A.delTarjeta('${id}')">Eliminar tarjeta</button></div>`:''}`)},
   saveTarjeta(id){const n=sv('t_n').trim();if(!n){toast('Ponle un nombre');return}
     const t=id?tarjeta(id):{id:uid(),basePEN:0,baseUSD:0,cuotas:[]};
-    Object.assign(t,{nombre:n,linea:r2(num(sv('t_l'))),monedaLinea:sv('t_lm'),pagoMesPEN:r2(num(sv('t_pp'))),pagoMesUSD:r2(num(sv('t_pu'))),diaPago:sv('t_dia'),color:sv('t_c')});
+    Object.assign(t,{nombre:n,linea:r2(num(sv('t_l'))),monedaLinea:sv('t_lm'),pagoMesPEN:r2(num(sv('t_pp'))),pagoMesUSD:r2(num(sv('t_pu'))),diaPago:sv('t_dia'),diaCierre:sv('t_cie'),color:sv('t_c')});
     if(id){const d=deuda(t);t.basePEN=r2(t.basePEN+(num(sv('t_dp'))-d.pen));t.baseUSD=r2(t.baseUSD+(num(sv('t_du'))-d.usd))}else{t.basePEN=r2(num(sv('t_dp')));t.baseUSD=r2(num(sv('t_du')));S.tarjetas.push(t)}
     save();closeSheet();toast('✓ Tarjeta guardada');render()},
   delTarjeta(id){A.confirm('Se eliminará la tarjeta. Sus gastos quedarán como "Sin cuenta".',()=>{S.tarjetas=S.tarjetas.filter(t=>t.id!==id);S.movs.forEach(m=>{if(m.origen==='t:'+id)m.origen='none';if(m.destino==='t:'+id)m.destino='none'});save();render()})},
